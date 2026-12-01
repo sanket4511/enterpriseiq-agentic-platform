@@ -2,13 +2,12 @@ from contextlib import asynccontextmanager
 from sqlalchemy import text
 from app.core.config import settings
 from fastapi import FastAPI
-from app.core.config import settings
 from app.db.session import engine
 from app.db.redis import redis_client
 from app.api.v1.protected import router as protected_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.users import router as users_router
-
+from app.api.v1.roles import router as roles_router
 
 @asynccontextmanager
 async def lifespan(app:FastAPI):
@@ -47,7 +46,10 @@ app.include_router(
     users_router,
     prefix="/api/v1",
 )
-
+app.include_router(
+    roles_router,
+    prefix="/api/v1",
+)
 @app.get("/api/v1/health",tags = ['Health'])
 async def health_check():
     return{
