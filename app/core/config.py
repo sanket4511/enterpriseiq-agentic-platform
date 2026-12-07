@@ -11,6 +11,8 @@ class Settings(BaseSettings):
     JWT_SECRET_KEY:str
     JWT_ALGORITHM:str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES : int = 15
+    DOCUMENT_STORAGE_DIR:str = "storage/documents"
+    MAX_DOCUMENT_SIZE_BYTES:int = 10 * 1024 * 1024 
 
     model_config =  SettingsConfigDict(
         env_file=".env",

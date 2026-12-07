@@ -24,3 +24,6 @@ venv/
 .coverage
 .pytest_cache/
 htmlcov/
+
+# Uploaded document files (local development)
+/storage/

@@ -8,7 +8,7 @@ from app.api.v1.protected import router as protected_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.users import router as users_router
 from app.api.v1.roles import router as roles_router
-
+from app.api.v1.documents import router as documents_router
 @asynccontextmanager
 async def lifespan(app:FastAPI):
     # start
@@ -48,6 +48,10 @@ app.include_router(
 )
 app.include_router(
     roles_router,
+    prefix="/api/v1",
+)
+app.include_router(
+    documents_router,
     prefix="/api/v1",
 )
 @app.get("/api/v1/health",tags = ['Health'])
