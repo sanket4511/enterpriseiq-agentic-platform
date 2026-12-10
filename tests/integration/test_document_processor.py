@@ -1,6 +1,7 @@
 
 from datetime import datetime, timezone
-
+import asyncio 
+from sqlalchemy.ext.asyncio import async_sessionmaker
 import pytest
 from sqlalchemy import select, func
 
@@ -241,3 +242,99 @@ async def test_unsupported_storage_provider_marks_document_failed(
     document = query.scalar_one()
 
     assert document.status == "failed"
+
+@pytest.mark.asyncio
+async def test_only_one_worker_can_claim_document(
+    db_engine,
+    tmp_path,
+    monkeypatch,
+):
+    from app.services import document_processor
+
+    session_factory = async_sessionmaker(
+        bind=db_engine,
+        expire_on_commit=False,
+    )
+
+    # Create a queued document.
+    async with session_factory() as setup_session:
+        tenant_id, document_id = await create_processor_document(
+            setup_session,
+            "processor-concurrency",
+        )
+        await setup_session.commit()
+
+    file_path = tmp_path / "concurrent.txt"
+    file_path.write_text(
+        "EnterpriseIQ concurrency testing document.",
+        encoding="utf-8",
+    )
+
+    first_worker_started = asyncio.Event()
+    release_first_worker = asyncio.Event()
+
+    original_ingestion = (
+        document_processor.ingest_and_store_document
+    )
+
+    async def delayed_ingestion(**kwargs):
+        first_worker_started.set()
+        await asyncio.wait_for(
+            release_first_worker.wait(),
+            timeout=10,
+        )
+        return await original_ingestion(**kwargs)
+
+    monkeypatch.setattr(
+        document_processor,
+        "ingest_and_store_document",
+        delayed_ingestion,
+    )
+
+    monkeypatch.setattr(
+        document_processor.LocalStorage,
+        "resolve_path",
+        lambda self, storage_key: file_path,
+    )
+
+    async def run_first_worker():
+        async with session_factory() as session:
+            return await process_document(
+                db=session,
+                tenant_id=tenant_id,
+                document_id=document_id,
+            )
+
+    async def run_second_worker():
+        async with session_factory() as session:
+            return await process_document(
+                db=session,
+                tenant_id=tenant_id,
+                document_id=document_id,
+            )
+
+    first_task = asyncio.create_task(run_first_worker())
+
+    try:
+        await asyncio.wait_for(
+            first_worker_started.wait(),
+            timeout=5,
+        )
+
+        with pytest.raises(InvalidDocumentStatusTransition):
+            await run_second_worker()
+
+    finally:
+        release_first_worker.set()
+
+    result = await first_task
+
+    assert result.document_id == document_id
+
+    async with session_factory() as session:
+        query = await session.execute(
+            select(Document).where(Document.id == document_id)
+        )
+        document = query.scalar_one()
+
+        assert document.status == "indexed"

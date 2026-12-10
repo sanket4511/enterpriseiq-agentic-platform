@@ -1,8 +1,7 @@
 
 from uuid import uuid4
-
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select,func
 
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
@@ -14,7 +13,48 @@ from app.services.chunk_storage import (
 )
 from app.services.text_processing import TextChunk
 
+@pytest.mark.asyncio
+async def test_store_chunks_batch_is_atomic_on_database_error(db_session):
+    tenant, document = await create_test_document(db_session)
 
+    # Use a document ID that does not exist in the database.
+    nonexistent_document_id = uuid4()
+
+    chunks = [
+        make_chunk(
+            tenant.id,
+            nonexistent_document_id,
+            0,
+            "First chunk",
+        ),
+        make_chunk(
+            tenant.id,
+            nonexistent_document_id,
+            1,
+            "Second chunk",
+        ),
+    ]
+
+    # The composite foreign key should reject the batch.
+    with pytest.raises(ChunkStorageError):
+        await store_document_chunks(
+            db=db_session,
+            tenant_id=tenant.id,
+            document_id=nonexistent_document_id,
+            chunks=chunks,
+        )
+
+    # Confirm that no partial records were persisted.
+    result = await db_session.execute(
+        select(func.count())
+        .select_from(DocumentChunk)
+        .where(
+            DocumentChunk.tenant_id == tenant.id,
+            DocumentChunk.document_id == nonexistent_document_id,
+        )
+    )
+
+    assert result.scalar_one() == 0
 async def create_test_document(db_session, slug="chunk-test"):
     tenant = Tenant(
         name="Chunk Test Organization",
@@ -201,8 +241,9 @@ async def test_store_chunks_rejects_cross_tenant_document(db_session):
     assert result.scalars().all() == []
 
 
+
 @pytest.mark.asyncio
-async def test_store_chunks_batch_is_atomic_on_database_error(
+async def test_store_chunks_upsert_existing_and_insert_new(
     db_session,
 ):
     tenant, document = await create_test_document(db_session)
@@ -216,35 +257,59 @@ async def test_store_chunks_batch_is_atomic_on_database_error(
         start_index=0,
         chunk_metadata={},
     )
+
     db_session.add(existing_chunk)
     await db_session.flush()
 
-    # Index 1 is new, but index 0 conflicts with the existing row.
+    original_id = existing_chunk.id
+
+    # Index 1 is new; index 0 already exists.
     chunks = [
         make_chunk(tenant.id, document.id, 1, "New chunk"),
-        make_chunk(tenant.id, document.id, 0, "Duplicate database chunk"),
-    ]
-
-    with pytest.raises(ChunkStorageError):
-        await store_document_chunks(
-            db_session,
+        make_chunk(
             tenant.id,
             document.id,
-            chunks,
-        )
+            0,
+            "Updated existing chunk",
+        ),
+    ]
 
-    result = await db_session.execute(
-        select(DocumentChunk)
+    stored_chunks = await store_document_chunks(
+        db=db_session,
+        tenant_id=tenant.id,
+        document_id=document.id,
+        chunks=chunks,
+    )
+
+    # Both chunks should be returned.
+    assert len(stored_chunks) == 2
+
+    # Verify database row count.
+    count_query = await db_session.execute(
+        select(func.count())
+        .select_from(DocumentChunk)
         .where(
             DocumentChunk.tenant_id == tenant.id,
             DocumentChunk.document_id == document.id,
         )
-        .order_by(DocumentChunk.chunk_index)
     )
 
-    saved_chunks = result.scalars().all()
+    assert count_query.scalar_one() == 2
 
-    # The original row remains; no partial batch insertion survives.
-    assert len(saved_chunks) == 1
-    assert saved_chunks[0].chunk_index == 0
-    assert saved_chunks[0].content == "Existing chunk"
+    # Verify existing chunk was updated, not duplicated.
+    query = await db_session.execute(
+        select(DocumentChunk).where(
+            DocumentChunk.document_id == document.id
+        )
+    )
+
+    saved_chunks = {
+        chunk.chunk_index: chunk
+        for chunk in query.scalars().all()
+    }
+
+    assert saved_chunks[0].id == original_id
+    assert saved_chunks[0].content == "Updated existing chunk"
+
+    # Verify the new chunk was inserted.
+    assert saved_chunks[1].content == "New chunk"
