@@ -24,7 +24,21 @@ from app.storage.local_storage import (
     LocalStorage,
 )
 from uuid import UUID
+from app.schemas.document import (
+    DocumentResponse,
+    DocumentQueueResponse,
+)
 
+from app.services.outbox_service import queue_document_for_processing
+
+from app.services.document_management import (
+    get_document,
+    list_documents,
+    DocumentManagementError,
+    DocumentNotFoundError,
+    InvalidDocumentStatusTransition,
+    upload_document,
+)
 router = APIRouter(prefix="/documents", tags=["Documents"])
 
 
@@ -146,7 +160,55 @@ async def upload_document_endpoint(
     await db.refresh(document)
 
     return document
+@router.post(
+    "/{document_id}/queue",
+    response_model=DocumentQueueResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def queue_document_endpoint(
+    document_id: UUID,
+    current_user: AuthenticatedUser = Depends(
+        require_permission("documents:write")
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        event = await queue_document_for_processing(
+            db=db,
+            tenant_id=current_user.tenant_id,
+            document_id=document_id,
+            expected_status="uploaded",
+        )
 
+        await db.commit()
+
+    except DocumentNotFoundError as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        ) from exc
+
+    except InvalidDocumentStatusTransition as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+    except Exception as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to queue document for processing",
+        ) from exc
+
+    return DocumentQueueResponse(
+        document_id=document_id,
+        event_id=event.id,
+        status="queued",
+        message="Document queued for processing",
+    )
 
 @router.get("", response_model=list[DocumentResponse])
 async def get_documents(
