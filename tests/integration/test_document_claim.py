@@ -31,7 +31,7 @@ async def test_claim_document_success(db_session):
         document_id=document_id,
         worker_id="worker-01",
     )
-    
+
 
     await db_session.commit()
 
@@ -81,7 +81,7 @@ async def test_claim_missing_document(db_session):
             document_id=uuid4(),
             worker_id="worker-01",
         )
-        
+
 @pytest.mark.asyncio
 async def test_lease_renewal_by_owner(db_session):
     tenant_id, document_id = await create_processor_document(
@@ -155,7 +155,7 @@ async def test_expired_lease_cannot_be_renewed(db_session):
     )
 )
         )
-    
+
     await db_session.commit()
 
     renewed = await renew_document_processing_lease(
@@ -332,5 +332,3 @@ async def test_release_document_for_retry_rejects_expired_lease(db_session):
             document_id,
             "worker-01",
         )
-
-
