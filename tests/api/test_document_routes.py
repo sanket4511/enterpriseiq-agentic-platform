@@ -5,10 +5,10 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-
+from app.models.outbox_event import OutboxEvent
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
-
+from sqlalchemy import select
 from app.main import app
 from app.api.dependencies import get_db
 from app.core.password import hash_password
@@ -535,3 +535,51 @@ async def test_get_document_without_permission(
     )
 
     assert response.status_code == 403
+@pytest.mark.asyncio
+async def test_queue_failed_document_success(
+    api_client,
+    db_session,
+):
+    tenant, admin, token = await create_admin(
+        db_session,
+        permissions=["documents:write", "documents:read"],
+        suffix="-failed-requeue",
+    )
+
+    documents = await create_test_documents(
+        db_session,
+        tenant,
+        admin,
+        count=1,
+    )
+
+    document = documents[0]
+    document.status = "failed"
+    await db_session.commit()
+
+    response = await api_client.post(
+        f"{BASE_URL}/{document.id}/queue",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 202
+
+    response_data = response.json()
+
+    assert response_data["document_id"] == str(document.id)
+    assert response_data["status"] == "queued"
+
+    await db_session.refresh(document)
+    assert document.status == "queued"
+
+    result = await db_session.execute(
+        select(OutboxEvent).where(
+            OutboxEvent.tenant_id == tenant.id,
+            OutboxEvent.document_id == document.id,
+        )
+    )
+
+    event = result.scalar_one()
+
+    assert event.event_type == "document.process"
+    assert event.status == "pending"

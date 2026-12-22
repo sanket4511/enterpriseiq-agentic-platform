@@ -172,12 +172,25 @@ async def queue_document_endpoint(
     ),
     db: AsyncSession = Depends(get_db),
 ):
+    
+    document = await get_document(
+        db=db,
+        tenant_id=current_user.tenant_id,
+        document_id=document_id,
+    )
+
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
     try:
         event = await queue_document_for_processing(
             db=db,
             tenant_id=current_user.tenant_id,
             document_id=document_id,
-            expected_status="uploaded",
+            expected_status=document.status,
         )
 
         await db.commit()

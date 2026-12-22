@@ -1,3 +1,5 @@
+import logging
+
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import and_, or_, select, update
@@ -7,6 +9,8 @@ from app.models.outbox_event import OutboxEvent
 from app.core.config import settings
 from app.db.redis import redis_client
 
+
+logger = logging.getLogger(__name__)
 async def mark_exhausted_events_failed(
     db: AsyncSession,
 ) -> int:
@@ -237,7 +241,11 @@ async def publish_outbox_events(
             )
 
         except Exception as exc:
-            print("REDIS XADD FAILED:", repr(exc))
+            logger.exception(
+                "Failed to publish outbox event to Redis: event_id=%s publisher_id=%s",
+                event.id,
+                publisher_id,
+            )
             async with session_factory() as db:
                 handled = await mark_event_failed(
                     db,
@@ -252,28 +260,26 @@ async def publish_outbox_events(
 
             continue
 
-        # Phase 3: Mark successful publication.
+                # Phase 3: Mark successful publication.
         async with session_factory() as db:
             handled = await mark_event_published(
                 db,
                 event_id=event.id,
                 publisher_id=publisher_id,
             )
-            print("PUBLISH DEBUG:", {
-            "event_id": str(event.id),
-            "publisher_id": publisher_id,
-            "handled": handled,
-})
             await db.commit()
 
         if handled:
             published += 1
 
-    print("PUBLISH SUMMARY:", {
-    "claimed": len(events),
-    "published": published,
-    "failed": failed,
-})
+    if events:
+        logger.info(
+            "Outbox publishing completed: claimed=%d published=%d failed=%d",
+            len(events),
+            published,
+            failed,
+        )
+
     # Phase 4: Return publication statistics.
     return {
         "claimed": len(events),

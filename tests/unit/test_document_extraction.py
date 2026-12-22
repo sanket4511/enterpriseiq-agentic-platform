@@ -161,3 +161,22 @@ def test_extract_docx_table_success(tmp_path):
     assert "Quarterly Sales Report" in result
     assert "Product | Revenue" in result
     assert "Laptop | 50000" in result
+
+def test_extract_txt_from_blob_using_original_filename(tmp_path):
+    # Simulate the physical storage format used by LocalStorage.
+    file_path = tmp_path / "document.blob"
+
+    expected_text = "EnterpriseIQ document stored as a blob file"
+
+    file_path.write_text(
+        expected_text,
+        encoding="utf-8",
+    )
+
+    # The extractor must use the original uploaded filename.
+    result = extraction.extract_document(
+        file_path,
+        original_filename="document.txt",
+    )
+
+    assert result == expected_text

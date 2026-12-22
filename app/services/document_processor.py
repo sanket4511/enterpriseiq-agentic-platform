@@ -106,6 +106,7 @@ async def run_ingestion_with_lease(
     tenant_id: UUID,
     document_id: UUID,
     worker_id: str,
+    original_filename :str,
 ):
     """
     Run document ingestion and heartbeat concurrently.
@@ -128,6 +129,7 @@ async def run_ingestion_with_lease(
             file_path=file_path,
             document_id=document_id,
             tenant_id=tenant_id,
+            original_filename=original_filename,
         )
     )
 
@@ -242,6 +244,7 @@ async def process_document(
 
     storage_key = document.storage_key
     storage_provider = document.storage_provider
+    original_filename =  document.filename
 
     # Commit processing status before extraction.
     await db.commit()
@@ -274,6 +277,7 @@ async def process_document(
             tenant_id=tenant_id,
             document_id=document_id,
             worker_id=worker_id,
+            original_filename=original_filename,
         )
 
         # ----------------------------------------------------

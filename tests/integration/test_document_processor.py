@@ -71,7 +71,7 @@ async def test_process_document_success(db_session, tmp_path, monkeypatch):
         "processor-success",
     )
 
-    file_path = tmp_path / "processor-test.txt"
+    file_path = tmp_path / "processor-test.blob"
     file_path.write_text(
         (
             "EnterpriseIQ is an enterprise AI research platform. "
