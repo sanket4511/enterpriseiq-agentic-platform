@@ -39,12 +39,17 @@ def ingest_document_file(
     file_path: Path,
     document_id: UUID,
     tenant_id: UUID,
+    original_filename: str | None = None,
     chunk_size: int = 1000,
     chunk_overlap: int = 200,
 ) -> IngestionResult:
     """Extract, clean and chunk a document."""
 
-    extracted_text = extract_document(file_path)
+    extracted_text = extract_document(
+        file_path,
+        original_filename=original_filename,
+    )
+
     cleaned_text = clean_text(extracted_text)
 
     if not cleaned_text:
@@ -72,6 +77,7 @@ async def ingest_and_store_document(
     file_path: Path,
     document_id: UUID,
     tenant_id: UUID,
+    original_filename: str | None = None,
     chunk_size: int = 1000,
     chunk_overlap: int = 200,
 ) -> PersistentIngestionResult:
@@ -85,6 +91,7 @@ async def ingest_and_store_document(
         file_path=file_path,
         document_id=document_id,
         tenant_id=tenant_id,
+        original_filename=original_filename,
         chunk_size=chunk_size,
         chunk_overlap=chunk_overlap,
     )

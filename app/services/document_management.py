@@ -1,9 +1,9 @@
 
 from typing import AsyncIterable
 from uuid import UUID
-from sqlalchemy import select,update,func
+from sqlalchemy import select,update,func ,text
 from sqlalchemy.ext.asyncio import AsyncSession
-
+from app.core.config import settings
 from app.models.document import Document
 from app.storage.local_storage import LocalStorage
 
@@ -14,7 +14,7 @@ class DocumentManagementError(Exception):
 DOCUMENT_STATUS_TRANSITIONS = {
     "uploaded": {"queued"},
     "queued": {"processing"},
-    "processing": {"indexed", "failed"},
+    "processing": {"indexed", "failed","queued"},
     "indexed": {"archived"},
     "failed": {"queued", "archived"},
     "archived": set(),
@@ -97,7 +97,251 @@ async def transition_document_status(
         f"expected {expected_status}"
     )
 
+async def claim_document_for_processing(
+    db: AsyncSession,
+    tenant_id: UUID,
+    document_id: UUID,
+    worker_id: str,
+) -> Document:
+    """
+    Atomically claim a queued document for processing.
+    """
 
+    if not worker_id or len(worker_id) > 100:
+        raise ValueError("Invalid worker_id")
+
+    statement = (
+        update(Document)
+        .where(
+            Document.id == document_id,
+            Document.tenant_id == tenant_id,
+            Document.status == "queued",
+        )
+        .values(
+        status="processing",
+        processing_worker_id=worker_id,
+        processing_started_at=func.now(),
+        processing_heartbeat_at=func.now(),
+        updated_at=func.now(),
+)
+        .returning(Document)
+    )
+
+    result = await db.execute(statement)
+    document = result.scalar_one_or_none()
+
+    if document is not None:
+        return document
+
+    lookup = await db.execute(
+        select(Document.id, Document.status).where(
+            Document.id == document_id,
+            Document.tenant_id == tenant_id,
+        )
+    )
+
+    existing = lookup.one_or_none()
+
+    if existing is None:
+        raise DocumentNotFoundError("Document not found")
+
+    raise InvalidDocumentStatusTransition(
+        f"Document is currently {existing.status}; "
+        "expected queued"
+)
+async def renew_document_processing_lease(
+    db: AsyncSession,
+    tenant_id: UUID,
+    document_id: UUID,
+    worker_id: str,
+) -> bool:
+    """Renew the lease owned by the specified worker."""
+
+    if not worker_id or len(worker_id) > 100:
+        raise ValueError("Invalid worker_id")
+
+    statement = (
+        update(Document)
+        .where(
+            Document.id == document_id,
+            Document.tenant_id == tenant_id,
+            Document.status == "processing",
+            Document.processing_worker_id == worker_id,
+            Document.processing_heartbeat_at.is_not(None),
+            Document.processing_heartbeat_at > func.now()- text(f"INTERVAL '{settings.DOCUMENT_PROCESSING_LEASE_SECONDS} seconds'"
+),
+        )
+        .values(
+            processing_heartbeat_at=func.now(),
+            updated_at=func.now(),
+        )
+        .returning(Document.id)
+    )
+
+    result = await db.execute(statement)
+    return result.scalar_one_or_none() is not None
+async def reclaim_expired_document(
+    db: AsyncSession,
+    tenant_id: UUID,
+    document_id: UUID,
+    new_worker_id: str,
+) -> Document:
+    """
+    Atomically reclaim a document whose processing lease expired.
+
+    The caller owns the transaction.
+    """
+
+    if not new_worker_id or len(new_worker_id) > 100:
+        raise ValueError("Invalid worker_id")
+
+    statement = (
+        update(Document)
+        .where(
+            Document.id == document_id,
+            Document.tenant_id == tenant_id,
+            Document.status == "processing",
+            Document.processing_heartbeat_at.is_not(None),
+            Document.processing_heartbeat_at <= func.now()- text(
+            f"INTERVAL '{settings.DOCUMENT_PROCESSING_LEASE_SECONDS} seconds'"
+),
+        )
+        .values(
+        processing_worker_id=new_worker_id,
+        processing_heartbeat_at=func.now(),
+        updated_at=func.now(),
+)
+        .returning(Document)
+    )
+
+    result = await db.execute(statement)
+    document = result.scalar_one_or_none()
+
+    if document is not None:
+        return document
+
+    lookup = await db.execute(
+        select(Document.id, Document.status).where(
+            Document.id == document_id,
+            Document.tenant_id == tenant_id,
+        )
+    )
+
+    existing = lookup.one_or_none()
+
+    if existing is None:
+        raise DocumentNotFoundError("Document not found")
+
+    raise InvalidDocumentStatusTransition(
+        "Document is not eligible for lease recovery")
+
+async def transition_document_status_for_worker(
+    db: AsyncSession,
+    tenant_id: UUID,
+    document_id: UUID,
+    worker_id: str,
+    expected_status: str,
+    new_status: str,
+) -> Document:
+    """
+    Atomically transition document status only if the worker
+    owns a valid, unexpired processing lease.
+
+    The caller owns the transaction.
+    """
+
+    if not worker_id or len(worker_id) > 100:
+        raise ValueError("Invalid worker_id")
+
+    allowed_transitions = DOCUMENT_STATUS_TRANSITIONS.get(
+        expected_status
+    )
+
+    if allowed_transitions is None or new_status not in allowed_transitions:
+        raise InvalidDocumentStatusTransition(
+            f"Transition from {expected_status} "
+            f"to {new_status} is not allowed"
+        )
+
+    statement = (
+        update(Document)
+        .where(
+            Document.id == document_id,
+            Document.tenant_id == tenant_id,
+            Document.status == expected_status,
+            Document.processing_worker_id == worker_id,
+            Document.processing_heartbeat_at.is_not(None),
+            Document.processing_heartbeat_at
+            > func.now()
+            - text(
+                f"INTERVAL '{settings.DOCUMENT_PROCESSING_LEASE_SECONDS} seconds'"
+            ),
+        )
+        .values(
+            status=new_status,
+            updated_at=func.now(),
+        )
+        .returning(Document)
+    )
+
+    result = await db.execute(statement)
+    document = result.scalar_one_or_none()
+
+    if document is None:
+        raise InvalidDocumentStatusTransition(
+            "Worker does not own a valid processing lease"
+        )
+
+    return document
+async def release_document_for_retry(
+    db: AsyncSession,
+    tenant_id: UUID,
+    document_id: UUID,
+    worker_id: str,
+) -> Document:
+    """
+    Return a document to queued status after a transient failure.
+
+    Only the worker holding a valid processing lease
+    can release the document.
+    """
+
+    if not worker_id or len(worker_id) > 100:
+        raise ValueError("Invalid worker_id")
+
+    statement = (
+        update(Document)
+        .where(
+            Document.id == document_id,
+            Document.tenant_id == tenant_id,
+            Document.status == "processing",
+            Document.processing_worker_id == worker_id,
+            Document.processing_heartbeat_at.is_not(None),
+            Document.processing_heartbeat_at
+            > func.now()
+            - text(
+                f"INTERVAL '{settings.DOCUMENT_PROCESSING_LEASE_SECONDS} seconds'"
+            ),
+        )
+        .values(
+            status="queued",
+            processing_worker_id=None,
+            processing_started_at=None,
+            processing_heartbeat_at=None,
+            updated_at=func.now(),
+        )
+        .returning(Document)
+    )
+
+    result = await db.execute(statement)
+    document = result.scalar_one_or_none()
+
+    if document is None:
+        raise InvalidDocumentStatusTransition(
+            "Cannot release document: worker does not own a valid lease"
+        )
+
+    return document
 async def upload_document(
     db: AsyncSession,
     tenant_id: UUID,

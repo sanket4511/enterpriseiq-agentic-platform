@@ -84,9 +84,9 @@ def extract_csv(file_path: Path) -> str:
 
             for row in reader:
                 if any(cell.strip() for cell in row):
-                    rows.append(" | ".join(
-                        cell.strip() for cell in row
-                    ))
+                    rows.append(
+                        " | ".join(cell.strip() for cell in row)
+                    )
 
         return "\n".join(rows)
 
@@ -96,9 +96,17 @@ def extract_csv(file_path: Path) -> str:
         ) from exc
 
 
-def extract_document(file_path: Path) -> str:
+def extract_document(
+    file_path: Path,
+    original_filename: str | None = None,
+) -> str:
+
     if not file_path.exists() or not file_path.is_file():
         raise DocumentExtractionError("Document file not found")
+
+    # Use the original filename when physical storage uses .blob.
+    source_name = original_filename or file_path.name
+    extension = Path(source_name).suffix.lower()
 
     extractors = {
         ".txt": extract_txt,
@@ -107,11 +115,11 @@ def extract_document(file_path: Path) -> str:
         ".csv": extract_csv,
     }
 
-    extractor = extractors.get(file_path.suffix.lower())
+    extractor = extractors.get(extension)
 
     if extractor is None:
         raise DocumentExtractionError(
-            f"Unsupported document format: {file_path.suffix.lower()}"
+            f"Unsupported document format: {extension}"
         )
 
     text = extractor(file_path)

@@ -2,7 +2,6 @@ from datetime import datetime
 from  uuid import UUID
 
 from pydantic import BaseModel,ConfigDict
-
 class DocumentResponse(BaseModel):
     model_config =  ConfigDict(from_attributes=True)
 
@@ -14,3 +13,9 @@ class DocumentResponse(BaseModel):
     status:str
     created_at:datetime
     updated_at : datetime
+
+class DocumentQueueResponse(BaseModel):
+    document_id: UUID
+    event_id: UUID
+    status: str
+    message: str

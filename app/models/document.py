@@ -1,4 +1,5 @@
 import uuid 
+from sqlalchemy import DateTime
 from datetime import datetime
 from sqlalchemy import(
     BigInteger,
@@ -102,6 +103,17 @@ class Document(Base):
         nullable=False,
         default="uploaded",
         server_default=text("'uploaded'"),
+    )
+    processing_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    processing_heartbeat_at: Mapped[datetime | None] = mapped_column(
+    DateTime(timezone=True),
+    nullable=True,)
+    processing_worker_id: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
     )
 
     document_metadata: Mapped[dict] = mapped_column(
